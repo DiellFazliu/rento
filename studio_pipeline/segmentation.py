@@ -33,7 +33,6 @@ class CarSegmenter:
             transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
         ])
 
-        # Load ViTMatte only on GPU; on CPU, BiRefNet_lite's native soft probabilities + guided edge refinement is ~8x faster
         self.use_vitmatte = DEVICE == "cuda"
         if self.use_vitmatte:
             self.matte_processor = VitMatteImageProcessor.from_pretrained(VITMATTE_MODEL_ID)
@@ -41,7 +40,6 @@ class CarSegmenter:
                 VITMATTE_MODEL_ID
             ).to(DEVICE, dtype=DTYPE).eval()
 
-        # Load SAM 2.1 Tiny for fast windshield & side window isolation
         try:
             self.sam2_processor = Sam2Processor.from_pretrained(SAM2_MODEL_ID)
             self.sam2 = Sam2Model.from_pretrained(SAM2_MODEL_ID).to(DEVICE, dtype=DTYPE).eval()
@@ -55,7 +53,6 @@ class CarSegmenter:
         """Returns high-precision [0..255] uint8 alpha matte."""
         h, w = bgr_img.shape[:2]
 
-        # Downscale oversized smartphone photos (>1920px) during inference for 2x CPU speedup
         max_dim = max(h, w)
         if max_dim > 1920:
             scale = 1920.0 / max_dim
@@ -65,13 +62,11 @@ class CarSegmenter:
 
         rgb_pil = Image.fromarray(cv2.cvtColor(inf_bgr, cv2.COLOR_BGR2RGB))
 
-        # 1. BiRefNet_lite Soft Probability Map
         inp = self.biref_transform(rgb_pil).unsqueeze(0).to(DEVICE, dtype=DTYPE)
         preds = self.birefnet(inp)[-1].sigmoid().cpu().float()
         soft_mask = preds[0].squeeze().numpy()
         soft_resized = cv2.resize(soft_mask, (w, h), interpolation=cv2.INTER_LINEAR)
 
-        # Keep largest connected component to drop background cars/poles
         binary = (soft_resized > 0.5).astype(np.uint8)
         num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
         if num_labels > 1:
@@ -83,7 +78,6 @@ class CarSegmenter:
         if not np.any(component_mask):
             return np.zeros((h, w), dtype=np.uint8)
 
-        # Dilate component mask slightly so soft anti-aliased edges around tires/mirrors are preserved
         keep_zone = cv2.dilate(component_mask, np.ones((11, 11), np.uint8), iterations=1)
         clean_soft = soft_resized * keep_zone.astype(np.float32)
 
@@ -115,14 +109,13 @@ class CarSegmenter:
             full_alpha[y1:y2, x1:x2] = np.clip(alpha_crop, 0.0, 1.0)
             return (full_alpha * 255.0).astype(np.uint8)
 
-        # Fast CPU Edge Refinement: tighten semi-transparent fringe & smooth with subtle Gaussian anti-aliasing
         refined = np.clip((clean_soft - 0.15) / 0.75, 0.0, 1.0)
         refined = cv2.GaussianBlur(refined, (0, 0), 0.9)
         return (np.clip(refined, 0.0, 1.0) * 255.0).astype(np.uint8)
 
     @torch.inference_mode()
     def get_window_mask(self, bgr_img: np.ndarray, car_alpha: np.ndarray) -> np.ndarray:
-        """Segments windshield and side windows using SAM 2.1 Tiny on a cropped car ROI."""
+        """Segments windshield and side windows on exterior shots using SAM 2.1 Tiny."""
         h, w = bgr_img.shape[:2]
         ys, xs = np.where(car_alpha > 128)
         if len(xs) == 0 or not self.has_sam2:
@@ -131,7 +124,6 @@ class CarSegmenter:
         x1, y1, x2, y2 = xs.min(), ys.min(), xs.max(), ys.max()
         car_w, car_h = x2 - x1, y2 - y1
 
-        # Crop to the car bounding box before running SAM 2 to cut CPU inference time in half
         crop_bgr = bgr_img[y1:y2, x1:x2]
         rgb_crop = Image.fromarray(cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB))
 
@@ -162,7 +154,6 @@ class CarSegmenter:
         return cv2.GaussianBlur(full_win, (0, 0), 2.0)
 
     def decontaminate_edges(self, bgr_img: np.ndarray, alpha: np.ndarray) -> np.ndarray:
-        """Removes outdoor green/blue color spill from semi-transparent boundary pixels."""
         img_f = bgr_img.astype(np.float32)
         eroded = cv2.erode(alpha, np.ones((5, 5), np.uint8), iterations=1)
         edge_band = (alpha > 10) & (eroded < 240)
