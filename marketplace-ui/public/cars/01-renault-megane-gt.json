@@ -1,0 +1,20 @@
+{
+  "id": "01-renault-megane-gt",
+  "name": "Renault Megane GT",
+  "price": 85,
+  "specs": "205 HP • Automatik • Benzinë",
+  "horsepower": "205 HP",
+  "transmission": "Automatik",
+  "fuel": "Benzinë",
+  "seats": 5,
+  "location": "Aeroporti i Prishtinës",
+  "rating": 4.98,
+  "reviewsCount": 124,
+  "available": true,
+  "description": "Performancë sportive me paketën GT, sedilje anatomike dhe komoditet maksimal për udhëtime në qytet dhe jashtë tij.",
+  "images": [
+    "/cars/01-renault-megane-gt.webp"
+  ],
+  "source_file": "044281ba-305d-4e3a-92b4-60a197bb08fe-jpg-w480-v1.webp",
+  "source_hash": "cd7aebd1407968b6"
+}
