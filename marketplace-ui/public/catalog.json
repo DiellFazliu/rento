@@ -1,0 +1,30 @@
+[
+  {
+    "id": 0,
+    "name": "BMW 320d Touring",
+    "price": 85,
+    "specs": "190 HP • Automatic • Diesel",
+    "image": "/cars/studio_car_0_v1794848938.jpg"
+  },
+  {
+    "id": 1,
+    "name": "Mercedes-Benz C220d",
+    "price": 95,
+    "specs": "194 HP • Automatic • Diesel",
+    "image": "/cars/studio_car_1_v1794848938.jpg"
+  },
+  {
+    "id": 2,
+    "name": "BMW 520d xDrive",
+    "price": 110,
+    "specs": "190 HP • Automatic • Diesel",
+    "image": "/cars/studio_car_2_v1794848938.jpg"
+  },
+  {
+    "id": 3,
+    "name": "BMW 118i M Sport",
+    "price": 75,
+    "specs": "140 HP • Automatic • Petrol",
+    "image": "/cars/studio_car_3_v1794848938.jpg"
+  }
+]
