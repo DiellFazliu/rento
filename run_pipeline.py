@@ -96,12 +96,16 @@ def slugify(text: str) -> str:
 
 
 def clean_foreground_mask(alpha: np.ndarray) -> np.ndarray:
-    binary = (alpha > 155).astype(np.uint8)
+    """Remove stray background islands while keeping full tire contact patches
+    un-eroded and preserving ViTMatte sub-pixel edge precision."""
+    binary = (alpha > 140).astype(np.uint8)
     ys, xs = np.where(binary > 0)
     if len(xs) < 100:
         return alpha
 
-    car_h = max(1, int(ys.max() - ys.min()))
+    y_min, y_max = int(ys.min()), int(ys.max())
+    car_h = max(1, y_max - y_min)
+
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
     if num_labels > 1:
         largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
@@ -115,13 +119,19 @@ def clean_foreground_mask(alpha: np.ndarray) -> np.ndarray:
     if n_core > 1:
         best_core = 1 + int(np.argmax(core_stats[1:, cv2.CC_STAT_AREA]))
         core_main = (core_labels == best_core).astype(np.uint8)
-        k_dil = k_open + 4
+        k_dil = k_open + 6
         allowed_zone = cv2.dilate(core_main, np.ones((k_dil, k_dil), np.uint8), iterations=1)
         main_mask = main_mask & allowed_zone
 
-    tight_clip = cv2.erode(main_mask, np.ones((5, 5), np.uint8), iterations=1).astype(np.float32)
-    cleaned = (alpha.astype(np.float32) * tight_clip).astype(np.uint8)
-    return cv2.GaussianBlur(cleaned, (0, 0), 0.6)
+    keep_zone = cv2.dilate(main_mask, np.ones((7, 7), np.uint8), iterations=1)
+    tire_cutoff_y = y_max - max(6, int(round(car_h * 0.12)))
+    keep_zone[tire_cutoff_y : min(alpha.shape[0], y_max + 4), :] |= cv2.dilate(
+        main_mask[tire_cutoff_y : min(alpha.shape[0], y_max + 4), :],
+        np.ones((5, 5), np.uint8),
+        iterations=1,
+    )
+
+    return (alpha.astype(np.float32) * keep_zone.astype(np.float32)).astype(np.uint8)
 
 
 def is_valid_mask(alpha: np.ndarray, min_cov: float = 0.03, max_cov: float = 0.94) -> tuple[bool, float]:
@@ -248,7 +258,7 @@ def main():
         depth_map = aligner.estimate_depth(bgr)
 
         if interior_studio.is_interior_shot(bgr, alpha_raw, depth_map):
-            print(f"  -> Detected INTERIOR shot; running full studio cabin & window pipeline...")
+            print("  -> Detected INTERIOR shot; running full studio cabin & window pipeline...")
             final_img = interior_studio.process_interior(bgr, depth_map, base_studio)
             view_type = "interior"
         else:
@@ -258,9 +268,10 @@ def main():
                 print(f"  [SKIP] Invalid mask ({coverage:.1%}) -> {img_path.name}")
                 continue
 
-            win_mask = segmenter.get_window_mask(bgr, alpha)
+            bgr_clean = segmenter.decontaminate_edges(bgr, alpha)
+            win_mask = segmenter.get_window_mask(bgr_clean, alpha)
             bgr_lvl, alpha_lvl, win_lvl, depth_lvl, view_type = aligner.normalize_orientation_and_tilt(
-                bgr, alpha, win_mask, depth_map, force_face_left=False
+                bgr_clean, alpha, win_mask, depth_map, force_face_left=False
             )
             bgr_lit = relighter.relight_vehicle(bgr_lvl, alpha_lvl, depth_lvl, win_lvl)
 

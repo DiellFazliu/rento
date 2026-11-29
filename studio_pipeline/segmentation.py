@@ -5,6 +5,8 @@ from PIL import Image
 from torchvision import transforms
 from transformers import (
     AutoModelForImageSegmentation,
+    AutoModelForZeroShotObjectDetection,
+    AutoProcessor,
     VitMatteForImageMatting,
     VitMatteImageProcessor,
     Sam2Processor,
@@ -47,6 +49,15 @@ class CarSegmenter:
         except Exception as e:
             print(f"   Warning: SAM 2 unavailable ({e}), skipping glass mask.")
             self.has_sam2 = False
+
+        self.gdino_id = "IDEA-Research/grounding-dino-base"
+        try:
+            self.gdino_processor = AutoProcessor.from_pretrained(self.gdino_id)
+            self.gdino = AutoModelForZeroShotObjectDetection.from_pretrained(self.gdino_id).to(DEVICE).eval()
+            self.has_gdino = True
+        except Exception as e:
+            print(f"   Warning: Grounding DINO unavailable ({e}), using depth-zone seeds.")
+            self.has_gdino = False
 
     @torch.inference_mode()
     def get_car_alpha(self, bgr_img: np.ndarray) -> np.ndarray:
@@ -115,7 +126,7 @@ class CarSegmenter:
 
     @torch.inference_mode()
     def get_window_mask(self, bgr_img: np.ndarray, car_alpha: np.ndarray) -> np.ndarray:
-        """Segments windshield and side windows on exterior shots using SAM 2.1 Tiny."""
+        """Segments windshield and side windows on exterior shots using SAM 2."""
         h, w = bgr_img.shape[:2]
         ys, xs = np.where(car_alpha > 128)
         if len(xs) == 0 or not self.has_sam2:
@@ -152,6 +163,101 @@ class CarSegmenter:
         full_win = cv2.bitwise_and(full_win, (car_alpha > 200).astype(np.uint8) * 255)
         full_win[int(y1 + car_h * 0.52) :, :] = 0
         return cv2.GaussianBlur(full_win, (0, 0), 2.0)
+
+    @torch.inference_mode()
+    def get_interior_window_proposal(self, bgr_img: np.ndarray, depth_map: np.ndarray) -> np.ndarray:
+        """Zero-shot Grounding DINO window detection -> full-res SAM 2 probability map.
+        Finds windshields and dark/shaded side windows without brightness heuristics."""
+        h, w = bgr_img.shape[:2]
+        if not getattr(self, "has_sam2", False):
+            return np.zeros((h, w), dtype=np.float32)
+
+        rgb_pil = Image.fromarray(cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB))
+        valid_boxes = []
+
+        if getattr(self, "has_gdino", False):
+            prompt = "car windshield . side window . rear window ."
+            gd_inputs = self.gdino_processor(images=rgb_pil, text=prompt, return_tensors="pt").to(DEVICE)
+            gd_out = self.gdino(**gd_inputs)
+            results = self.gdino_processor.post_process_grounded_object_detection(
+                gd_out,
+                gd_inputs.input_ids,
+                threshold=0.25,
+                text_threshold=0.24,
+                target_sizes=[(h, w)],
+            )[0]
+
+            for box in results["boxes"].cpu().numpy():
+                x1, y1, x2, y2 = [float(v) for v in box]
+                area_ratio = ((x2 - x1) * (y2 - y1)) / float(h * w)
+                if 0.003 <= area_ratio <= 0.65 and y1 < h * 0.62:
+                    valid_boxes.append([x1, y1, x2, y2])
+
+        prob_accum = np.zeros((h, w), dtype=np.float32)
+
+        # Primary: SAM 2 segmented from Grounding DINO semantic window boxes
+        if valid_boxes:
+            sam_inputs = self.sam2_processor(
+                images=rgb_pil,
+                input_boxes=[valid_boxes],
+                return_tensors="pt",
+            ).to(DEVICE)
+            sam_out = self.sam2(**sam_inputs)
+            masks = self.sam2_processor.post_process_masks(
+                sam_out.pred_masks, sam_inputs["original_sizes"].cpu()
+            )[0]
+            arr = masks.detach().float().cpu().numpy()
+            for box_masks in arr:
+                logits = box_masks[0]
+                if logits.shape != (h, w):
+                    logits = cv2.resize(logits, (w, h), interpolation=cv2.INTER_CUBIC)
+                prob = 1.0 / (1.0 + np.exp(-np.clip(logits, -12.0, 12.0)))
+                if 0.003 <= float(np.mean(prob > 0.5)) <= 0.50:
+                    prob_accum = np.maximum(prob_accum, prob)
+
+        # Fallback: depth-guided multi-zone seeds if Grounding DINO found 0 boxes
+        if float(np.max(prob_accum)) < 0.5:
+            gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
+            depth_thresh = float(np.percentile(depth_map, 60))
+            seeds = []
+            for zx in [0.06, 0.12, 0.35, 0.50, 0.65, 0.88, 0.94]:
+                best_pt, best_score = None, -1e9
+                for zy in [0.28, 0.38, 0.45]:
+                    px, py = int(w * zx), int(h * zy)
+                    if depth_map[py, px] < depth_thresh and gray[py, px] > 75:
+                        score = float(gray[py, px]) - float(depth_map[py, px]) * 120.0
+                        if score > best_score:
+                            best_score, best_pt = score, [px, py]
+                if best_pt is not None:
+                    seeds.append(best_pt)
+
+            if seeds:
+                neg_pts = [
+                    [int(w * 0.50), int(h * 0.08)],
+                    [int(w * 0.20), int(h * 0.78)],
+                    [int(w * 0.50), int(h * 0.78)],
+                    [int(w * 0.80), int(h * 0.78)],
+                ]
+                sam_inputs = self.sam2_processor(
+                    images=rgb_pil,
+                    input_points=[[[pt] + neg_pts for pt in seeds]],
+                    input_labels=[[[1] + [0] * len(neg_pts) for _ in seeds]],
+                    return_tensors="pt",
+                ).to(DEVICE)
+                sam_out = self.sam2(**sam_inputs)
+                masks = self.sam2_processor.post_process_masks(
+                    sam_out.pred_masks, sam_inputs["original_sizes"].cpu()
+                )[0]
+                arr = masks.detach().float().cpu().numpy()
+                arr = arr.reshape(-1, arr.shape[-2], arr.shape[-1])
+                for logits in arr:
+                    if logits.shape != (h, w):
+                        logits = cv2.resize(logits, (w, h), interpolation=cv2.INTER_CUBIC)
+                    prob = 1.0 / (1.0 + np.exp(-np.clip(logits, -12.0, 12.0)))
+                    if 0.003 <= float(np.mean(prob > 0.5)) <= 0.45:
+                        prob_accum = np.maximum(prob_accum, prob)
+
+        return prob_accum
 
     def decontaminate_edges(self, bgr_img: np.ndarray, alpha: np.ndarray) -> np.ndarray:
         img_f = bgr_img.astype(np.float32)

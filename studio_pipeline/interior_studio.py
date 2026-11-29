@@ -1,322 +1,317 @@
+from pathlib import Path
 import cv2
 import torch
+import torch.nn as nn
 import numpy as np
-from PIL import Image
 from .config import DEVICE, CANVAS_W, CANVAS_H
+
+MODEL_PATH = Path(__file__).resolve().parent / "trained_interior_model.pt"
+TRAIN_SIZE = (384, 288)
+
+
+class InteriorGlassNet(nn.Module):
+    """Fast CPU-optimized multi-scale depthwise-separable network matching
+    train_from_pairs.py for trained_interior_model.pt."""
+
+    def __init__(self, in_channels: int = 10):
+        super().__init__()
+        self.stem = nn.Sequential(
+            nn.Conv2d(in_channels, 24, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(24),
+            nn.ReLU(inplace=True),
+        )
+        self.branch1 = nn.Sequential(
+            nn.Conv2d(24, 24, kernel_size=3, padding=1, groups=24, bias=False),
+            nn.Conv2d(24, 20, kernel_size=1, bias=False),
+            nn.BatchNorm2d(20),
+            nn.ReLU(inplace=True),
+        )
+        self.branch2 = nn.Sequential(
+            nn.Conv2d(24, 24, kernel_size=3, padding=2, dilation=2, groups=24, bias=False),
+            nn.Conv2d(24, 20, kernel_size=1, bias=False),
+            nn.BatchNorm2d(20),
+            nn.ReLU(inplace=True),
+        )
+        self.head = nn.Sequential(
+            nn.Conv2d(40, 20, kernel_size=1, bias=False),
+            nn.BatchNorm2d(20),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(20, 1, kernel_size=1),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.stem(x)
+        multi = torch.cat([self.branch1(h), self.branch2(h)], dim=1)
+        return self.head(multi)
 
 
 class InteriorStudioProcessor:
-    """
-    Production studio pipeline for vehicle cabin/interior photographs:
-    1. Multi-cue interior classification (BiRefNet silhouette absence + 3D depth structure).
-    2. Dynamic A-pillar & dashboard cowl contour detection.
-    3. Dual-pass SAM 2 point-prompted glass segmentation (Upper Sky pass + Lower Exterior
-       Scenery pass) with explicit candidate diagnostics so masks are never silently dropped.
-    4. Exact cabin trim protection (A-pillars, rearview mirror, side mirrors, dashboard cowl)
-       and sub-pixel RGB edge matting with zero overlining.
-    5. OEM white cyclorama glass synthesis & 5600K cabin lighting harmonization.
-    """
+    """Replace exterior scenery visible through car windows with the studio
+    cyclorama using Grounding DINO + SAM 2 + trained_interior_model.pt."""
 
     def __init__(self, segmenter):
         self.segmenter = segmenter
+        self.glass_net = None
+        self._load_trained_model()
 
-    def is_interior_shot(self, bgr_img: np.ndarray, car_alpha: np.ndarray, depth_map: np.ndarray) -> bool:
-        fg_cov = float(np.mean(car_alpha > 100))
-        if 0.08 <= fg_cov <= 0.82:
+    def _load_trained_model(self) -> None:
+        if not MODEL_PATH.exists():
+            print(f"[Interior Model] {MODEL_PATH.name} not found; using Grounded SAM 2 fallback.")
+            return
+        try:
+            model = InteriorGlassNet(in_channels=10).to(DEVICE)
+            state_dict = torch.load(MODEL_PATH, map_location=DEVICE, weights_only=True)
+            model.load_state_dict(state_dict)
+            model.eval()
+            self.glass_net = model
+            print(f"[Interior Model] Loaded trained weights from {MODEL_PATH}")
+        except Exception as exc:
+            self.glass_net = None
+            print(f"[Interior Model] Failed to load {MODEL_PATH.name} ({exc}); using Grounded SAM 2 fallback.")
+
+    @staticmethod
+    def _safe_depth(depth_map: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+        h, w = shape
+        if depth_map is None or depth_map.size == 0:
+            return np.zeros((h, w), dtype=np.float32)
+        depth = np.asarray(depth_map, dtype=np.float32)
+        if depth.ndim == 3:
+            depth = np.squeeze(depth)
+        if depth.shape != (h, w):
+            depth = cv2.resize(depth, (w, h), interpolation=cv2.INTER_LINEAR)
+        return np.nan_to_num(depth, nan=0.0, posinf=0.0, neginf=0.0)
+
+    def is_interior_shot(
+        self,
+        bgr_img: np.ndarray,
+        car_alpha: np.ndarray,
+        depth_map: np.ndarray,
+    ) -> bool:
+        h, w = bgr_img.shape[:2]
+        if h < 8 or w < 8:
             return False
 
-        h, w = bgr_img.shape[:2]
         gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
+        depth = self._safe_depth(depth_map, (h, w))
 
-        upper_band = gray[int(h * 0.16) : int(h * 0.54), :]
-        lower_band = gray[int(h * 0.55) : int(h * 0.92), :]
+        upper_band = gray[int(h * 0.12):int(h * 0.56), :]
+        lower_band = gray[int(h * 0.55):int(h * 0.94), :]
+        bright_window_ratio = float(np.mean(upper_band > 155)) if upper_band.size else 0.0
+        dark_cabin_ratio = float(np.mean(lower_band < 140)) if lower_band.size else 0.0
 
-        bright_window_ratio = float(np.mean(upper_band > 155))
-        dark_cabin_ratio = float(np.mean(lower_band < 135))
+        upper_depth = depth[int(h * 0.18):int(h * 0.50), :]
+        lower_depth = depth[int(h * 0.65):int(h * 0.95), :]
+        d_upper = float(np.percentile(upper_depth, 30)) if upper_depth.size else 0.0
+        d_lower = float(np.median(lower_depth)) if lower_depth.size else 0.0
 
-        d_upper = float(np.percentile(depth_map[int(h * 0.22) : int(h * 0.50), :], 30))
-        d_lower = float(np.median(depth_map[int(h * 0.65) : int(h * 0.95), :]))
+        fg_cov = float(np.mean(car_alpha > 100)) if car_alpha is not None and car_alpha.size else 0.0
 
-        return (bright_window_ratio > 0.06 and dark_cabin_ratio > 0.25) or (
-            fg_cov < 0.05 and d_lower > d_upper + 0.08 and bright_window_ratio > 0.05
+        appearance_cue = bright_window_ratio > 0.05 and dark_cabin_ratio > 0.22
+        depth_cue = (
+            fg_cov < 0.05
+            and d_lower > d_upper + 0.08
+            and bright_window_ratio > 0.04
         )
+        is_interior = bool(appearance_cue or depth_cue)
 
-    def _find_pillar_x_positions(self, depth_map: np.ndarray) -> tuple[int, int]:
-        h, w = depth_map.shape[:2]
-        band_d = depth_map[int(h * 0.30) : int(h * 0.45), :]
-        profile_d = np.mean(band_d, axis=0)
+        print(
+            "[Interior Detection] "
+            f"Foreground={fg_cov:.1%}, Bright={bright_window_ratio:.1%}, "
+            f"Dark={dark_cabin_ratio:.1%}, DepthUpper={d_upper:.3f}, "
+            f"DepthLower={d_lower:.3f}, Interior={is_interior}"
+        )
+        return is_interior
 
-        k = max(5, int(w * 0.02) | 1)
-        smooth_d = cv2.GaussianBlur(profile_d.reshape(1, -1), (k, 1), 0).flatten()
+    @staticmethod
+    def _build_feature_tensor(
+        bgr_img: np.ndarray,
+        depth_map: np.ndarray,
+        sam_prob: np.ndarray,
+        size: tuple[int, int] = TRAIN_SIZE,
+    ) -> np.ndarray:
+        tw, th = size
+        bgr_r = cv2.resize(bgr_img, (tw, th), interpolation=cv2.INTER_AREA)
+        lab_r = cv2.cvtColor(bgr_r, cv2.COLOR_BGR2LAB).astype(np.float32) / 255.0
+        rgb_f = bgr_r.astype(np.float32) / 255.0
+        depth_r = cv2.resize(depth_map.astype(np.float32), (tw, th), interpolation=cv2.INTER_LINEAR)
+        d_min, d_max = float(depth_r.min()), float(depth_r.max())
+        depth_n = (depth_r - d_min) / max(1e-5, d_max - d_min)
+        sam_r = cv2.resize(sam_prob.astype(np.float32), (tw, th), interpolation=cv2.INTER_LINEAR)
 
-        l_start, l_end = int(w * 0.08), int(w * 0.28)
-        r_start, r_end = int(w * 0.72), int(w * 0.92)
+        xs = np.linspace(0.0, 1.0, tw, dtype=np.float32)[None, :].repeat(th, axis=0)
+        ys = np.linspace(0.0, 1.0, th, dtype=np.float32)[:, None].repeat(tw, axis=1)
 
-        left_pillar_x = l_start + int(np.argmax(smooth_d[l_start:l_end]))
-        right_pillar_x = r_start + int(np.argmax(smooth_d[r_start:r_end]))
-        return left_pillar_x, right_pillar_x
-
-    def _trace_dashboard_cowl_curve(self, lab_img: np.ndarray) -> np.ndarray:
-        """
-        Traces a smooth, continuous 1D y-curve y_cowl[x] representing the physical top lip
-        of the black/dark dashboard cowl across the frame width.
-        """
-        h, w = lab_img.shape[:2]
-        l_chan = lab_img[:, :, 0]
-        y_top = int(h * 0.44)
-        y_bot = int(h * 0.54)
-
-        raw_y = np.full(w, int(h * 0.49), dtype=np.float32)
-        for x in range(w):
-            col_l = l_chan[y_top:y_bot, x]
-            dark_ys = np.where(col_l < 82)[0]
-            if len(dark_ys) >= 4:
-                for idx in range(len(dark_ys) - 3):
-                    if dark_ys[idx + 3] - dark_ys[idx] == 3:
-                        raw_y[x] = float(y_top + dark_ys[idx])
-                        break
-
-        k_med = max(15, int(w * 0.05) | 1)
-        smooth_y = cv2.medianBlur(raw_y.astype(np.uint8).reshape(1, -1), k_med).astype(np.float32).flatten()
-        smooth_y = cv2.GaussianBlur(smooth_y.reshape(1, -1), (max(21, int(w * 0.08) | 1), 1), 0).flatten()
-        return smooth_y.astype(np.int32)
+        return np.stack(
+            [
+                rgb_f[:, :, 0], rgb_f[:, :, 1], rgb_f[:, :, 2],
+                lab_r[:, :, 0], lab_r[:, :, 1], lab_r[:, :, 2],
+                depth_n, sam_r, xs, ys,
+            ],
+            axis=0,
+        ).astype(np.float32)
 
     @torch.inference_mode()
-    def _run_sam2_point_pass(
+    def _predict_with_trained_model(self, bgr_img: np.ndarray, depth_map: np.ndarray) -> np.ndarray:
+        h, w = bgr_img.shape[:2]
+        sam_prob = self.segmenter.get_interior_window_proposal(bgr_img, depth_map)
+        feat = self._build_feature_tensor(bgr_img, depth_map, sam_prob, size=TRAIN_SIZE)
+        x_tensor = torch.tensor(feat[None, ...], dtype=torch.float32, device=DEVICE)
+        prob_low = torch.sigmoid(self.glass_net(x_tensor))[0, 0].cpu().numpy()
+
+        # Bicubic upsampling avoids linear staircase artifacts
+        prob_full = cv2.resize(prob_low, (w, h), interpolation=cv2.INTER_CUBIC)
+
+        d_min, d_max = float(depth_map.min()), float(depth_map.max())
+        depth_norm = (depth_map - d_min) / max(1e-5, d_max - d_min)
+        far_enough = depth_norm < np.percentile(depth_norm, 62)
+
+        # Sharp Edge Architecture:
+        # Snap directly to SAM 2's full-resolution sub-pixel mask (sam_prob > 0.50)
+        # wherever InteriorGlassNet confirms the region is window glass (prob_full > 0.32).
+        if np.any(sam_prob > 0.5):
+            sam_binary = (sam_prob > 0.50) & (prob_full > 0.32)
+            net_core = (prob_full > 0.72) & far_enough
+            confident_glass = sam_binary | net_core
+        else:
+            confident_glass = (prob_full > 0.62) & far_enough
+
+        binary = confident_glass.astype(np.uint8) * 255
+        binary[int(h * 0.64) :, :] = 0
+
+        binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=1)
+
+        contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        pane_mask = np.zeros_like(binary)
+        min_area = max(24.0, h * w * 0.0012)
+        for contour in contours:
+            if cv2.contourArea(contour) >= min_area:
+                cv2.drawContours(pane_mask, [contour], -1, 255, thickness=cv2.FILLED)
+
+        coverage = float(np.mean(pane_mask > 0)) * 100.0
+        print(f"[Interior Glass - Grounded SAM2 + Sharp Edge] Window coverage: {coverage:.2f}%")
+        cv2.imwrite("debug_window_mask.png", pane_mask)
+        return self._guided_alpha_matte(bgr_img, pane_mask)
+
+    def _guided_alpha_matte(
         self,
-        rgb_pil: Image.Image,
-        pos_pts: list[list[int]],
-        neg_pts: list[list[int]],
-        tag: str = "pass",
-        max_area_ratio: float = 0.42,
+        bgr_img: np.ndarray,
+        binary_mask: np.ndarray,
+        hard_barrier: np.ndarray | None = None,
     ) -> np.ndarray:
-        """
-        Runs SAM 2 using pure point prompts and logs candidate mask coverages
-        so masks are never silently discarded.
-        """
-        h, w = rgb_pil.height, rgb_pil.width
-        total_px = float(h * w)
+        """Joint RGB-guided sub-pixel edge snapping for crisp pillar & trim transitions."""
+        if hard_barrier is not None:
+            binary = ((binary_mask > 127) & (hard_barrier == 0)).astype(np.uint8)
+        else:
+            binary = (binary_mask > 127).astype(np.uint8)
 
-        all_pts = pos_pts + neg_pts
-        all_lbls = [1] * len(pos_pts) + [0] * len(neg_pts)
+        if not np.any(binary):
+            return np.zeros_like(binary_mask, dtype=np.uint8)
 
-        inputs = self.segmenter.sam2_processor(
-            images=rgb_pil,
-            input_points=[[all_pts]],
-            input_labels=[[all_lbls]],
-            return_tensors="pt",
-        ).to(DEVICE)
+        mask_f = binary.astype(np.float32)
+        gray_guide = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
 
-        outputs = self.segmenter.sam2(**inputs)
-        masks = self.segmenter.sam2_processor.post_process_masks(
-            outputs.pred_masks.cpu(),
-            inputs["original_sizes"].cpu(),
-        )[0]
+        try:
+            guided = cv2.ximgproc.guidedFilter(
+                guide=gray_guide, src=mask_f, radius=2, eps=1e-4
+            )
+        except AttributeError:
+            gx = cv2.Sobel(gray_guide, cv2.CV_32F, 1, 0, ksize=3)
+            gy = cv2.Sobel(gray_guide, cv2.CV_32F, 0, 1, ksize=3)
+            edge_strength = np.clip(np.hypot(gx, gy) * 4.0, 0.0, 1.0)
+            blurred = cv2.GaussianBlur(mask_f, (3, 3), 0.75)
+            guided = mask_f * edge_strength + blurred * (1.0 - edge_strength)
 
-        covs = []
-        best = np.zeros((h, w), dtype=np.uint8)
-        best_cov = 0.0
-        for idx in range(masks.shape[1]):
-            cand = masks[0, idx].numpy().astype(np.uint8) * 255
-            cov = float(np.sum(cand > 0)) / total_px
-            covs.append(f"m{idx}={cov:.1%}")
-            if 0.005 <= cov <= max_area_ratio and cov > best_cov:
-                best_cov = cov
-                best = cand
+        kernel = np.ones((3, 3), np.uint8)
+        eroded = cv2.erode(binary, kernel, iterations=1)
+        dilated = cv2.dilate(binary, kernel, iterations=1)
 
-        print(f"     [SAM2 {tag}] candidates: {', '.join(covs)} -> selected {best_cov:.1%}")
-        return best
-
-    def _guided_alpha_matte(self, bgr_img: np.ndarray, binary_mask: np.ndarray) -> np.ndarray:
-        """
-        Sub-pixel RGB-guided edge smoothing strictly inside a 1px boundary band
-        (zero dilation, zero white halo/overlining onto A-pillars or mirror).
-        """
-        mask_f = (binary_mask > 128).astype(np.float32)
-        guided = cv2.bilateralFilter(mask_f, d=5, sigmaColor=0.07, sigmaSpace=2.0)
-
-        eroded = cv2.erode((binary_mask > 128).astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1)
-        dilated = cv2.dilate((binary_mask > 128).astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1)
-
-        alpha = np.where(eroded > 0, 1.0, np.where(dilated > 0, guided, 0.0))
+        alpha = np.where(eroded > 0, 1.0, np.where(dilated > 0, np.clip(guided, 0.0, 1.0), 0.0))
+        if hard_barrier is not None:
+            alpha[hard_barrier > 0] = 0.0
         return np.clip(alpha * 255.0, 0, 255).astype(np.uint8)
 
     def extract_window_panes(self, bgr_img: np.ndarray, depth_map: np.ndarray) -> np.ndarray:
-        """
-        Extracts razor-sharp windshield and front side-window masks down to the dashboard
-        cowl while preserving A-pillars, rearview mirror, and exterior side mirrors.
-        """
         h, w = bgr_img.shape[:2]
-        if not self.segmenter.has_sam2:
-            return np.zeros((h, w), dtype=np.uint8)
+        depth = self._safe_depth(depth_map, (h, w))
 
-        lab = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2LAB)
-        l_chan = lab[:, :, 0]
-        a_chan = lab[:, :, 1]
-        gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
-        rgb_pil = Image.fromarray(cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB))
+        if self.glass_net is not None:
+            return self._predict_with_trained_model(bgr_img, depth)
 
-        left_px, right_px = self._find_pillar_x_positions(depth_map)
-        cowl_y = self._trace_dashboard_cowl_curve(lab)
+        sam_prob = self.segmenter.get_interior_window_proposal(bgr_img, depth)
+        pane_mask = (sam_prob > 0.5).astype(np.uint8) * 255
+        cv2.imwrite("debug_window_mask.png", pane_mask)
+        return self._guided_alpha_matte(bgr_img, pane_mask)
 
-        center_strip = gray[:, int(w * 0.25) : int(w * 0.75)]
-        bright_rows = np.where(np.mean(center_strip > 160, axis=1) > 0.25)[0]
-        win_top = max(int(h * 0.18), int(bright_rows.min()) - int(h * 0.01)) if len(bright_rows) > 0 else int(h * 0.24)
-        win_bot = int(np.median(cowl_y))
-
-        common_neg = [
-            [int(w * 0.50), int(h * 0.14)],                              # Roof headliner
-            [int(w * 0.25), int(h * 0.22)],                              # Left sun visor
-            [int(w * 0.75), int(h * 0.22)],                              # Right sun visor
-            [int(w * 0.49), int(win_top + (win_bot - win_top) * 0.44)],  # Rearview mirror
-            [int(w * 0.49), int(win_top + (win_bot - win_top) * 0.18)],  # Mirror stalk
-            [left_px, int(h * 0.34)],                                    # Left A-pillar upper
-            [left_px + int(w * 0.03), int(h * 0.43)],                    # Left A-pillar lower
-            [right_px, int(h * 0.34)],                                   # Right A-pillar upper
-            [right_px - int(w * 0.03), int(h * 0.43)],                   # Right A-pillar lower
-            [int(w * 0.30), win_bot + 4],                                # Dashboard left
-            [int(w * 0.50), win_bot + 4],                                # Dashboard center
-            [int(w * 0.70), win_bot + 4],                                # Dashboard right
-            [int(w * 0.50), int(h * 0.65)],                              # Center console
-        ]
-
-        # Pass A: Upper sky & bright glass across windshield + left/right side windows
-        y_sky = int(win_top + (win_bot - win_top) * 0.28)
-        pos_sky = [
-            [max(4, int(left_px * 0.32)), y_sky + 10],
-            [int(left_px + (right_px - left_px) * 0.24), y_sky],
-            [int(left_px + (right_px - left_px) * 0.76), y_sky],
-            [min(w - 4, int(right_px + (w - right_px) * 0.68)), y_sky + 10],
-        ]
-        mask_sky = self._run_sam2_point_pass(rgb_pil, pos_sky, common_neg, tag="sky", max_area_ratio=0.40)
-
-        # Pass B: Lower exterior scenery inside the windshield & side windows (above cowl)
-        y_low = int(win_top + (win_bot - win_top) * 0.74)
-        pos_low = [
-            [int(left_px + (right_px - left_px) * 0.28), y_low],
-            [int(left_px + (right_px - left_px) * 0.50), y_low],
-            [int(left_px + (right_px - left_px) * 0.72), y_low],
-        ]
-        mask_low = self._run_sam2_point_pass(rgb_pil, pos_low, common_neg, tag="lower", max_area_ratio=0.38)
-
-        combined = cv2.bitwise_or(mask_sky, mask_low)
-
-        # Clip strictly between headliner (win_top) and traced dashboard cowl curve (cowl_y)
-        combined[: max(0, win_top - 2), :] = 0
-        for x in range(w):
-            combined[int(cowl_y[x]) :, x] = 0
-
-        # Fill enclosed islands inside each window pane (e.g. outside van hood, fence, poles)
-        contours, _ = cv2.findContours(combined, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        filled = np.zeros_like(combined)
-        for cnt in contours:
-            if cv2.contourArea(cnt) >= h * w * 0.003:
-                cv2.drawContours(filled, [cnt], -1, 255, thickness=cv2.FILLED)
-
-        # Re-clip below cowl curve after hole filling
-        for x in range(w):
-            filled[int(cowl_y[x]) :, x] = 0
-
-        # Protect exterior side-view mirrors (colored or dark housings on left/right edges)
-        side_mirror_zone = np.zeros((h, w), dtype=bool)
-        side_mirror_zone[int(h * 0.43) : int(h * 0.54), : max(1, left_px - 6)] = True
-        side_mirror_zone[int(h * 0.43) : int(h * 0.54), min(w - 1, right_px + 6) :] = True
-        colored_mirror = (np.abs(a_chan.astype(np.int16) - 128) > 16) & side_mirror_zone
-        dark_mirror = (l_chan < 110) & side_mirror_zone
-        mirror_housing = cv2.dilate((colored_mirror | dark_mirror).astype(np.uint8), np.ones((3, 3), np.uint8))
-        filled[mirror_housing > 0] = 0
-
-        # Protect rearview mirror housing in upper-center windshield
-        mir_x1, mir_x2 = int(w * 0.40), int(w * 0.58)
-        mir_y1, mir_y2 = win_top, int(win_top + (win_bot - win_top) * 0.52)
-        roi_d = depth_map[mir_y1:mir_y2, mir_x1:mir_x2]
-        roi_l = l_chan[mir_y1:mir_y2, mir_x1:mir_x2]
-        if roi_d.size > 0:
-            is_mirror = (roi_d > float(np.percentile(roi_d, 74))) & (roi_l < 150)
-            is_mirror_u8 = cv2.morphologyEx(is_mirror.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-            filled[mir_y1:mir_y2, mir_x1:mir_x2][is_mirror_u8 > 0] = 0
-
-        coverage_pct = float(np.mean(filled > 0)) * 100.0
-        print(f"     [Interior Glass] Masked {coverage_pct:.1f}% of frame as exterior window glass.")
-
-        return self._guided_alpha_matte(bgr_img, filled)
-
-    def _synthesize_studio_window_backdrop(self, h: int, w: int, studio_bg: np.ndarray) -> np.ndarray:
-        bg = cv2.resize(studio_bg, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
-
-        y_norm = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
-        x_norm = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
-
-        softbox = np.exp(-((x_norm * 0.85) ** 2 + ((y_norm - 0.32) * 3.0) ** 2)) * 7.0
-        sun_strip = np.clip((0.29 - y_norm) * 14.0, 0.0, 5.0)
-        horizon = np.where(y_norm > 0.43, (y_norm - 0.43) * 24.0, 0.0)
-
-        glass_view = bg + softbox[..., None] - sun_strip[..., None] - horizon[..., None]
-        return np.clip(glass_view, 228, 253)
+    def _synthesize_studio_window_backdrop(
+        self,
+        h: int,
+        w: int,
+        studio_bg: np.ndarray,
+    ) -> np.ndarray:
+        if studio_bg is None or studio_bg.size == 0:
+            raise ValueError("studio_bg is empty; expected the background from render_cyclorama_background().")
+        return cv2.resize(studio_bg, (w, h), interpolation=cv2.INTER_LANCZOS4)
 
     def _harmonize_cabin_lighting(self, bgr_img: np.ndarray, win_mask: np.ndarray) -> np.ndarray:
+        """Lift cabin shadows and sharpen crisp micro-detail around pillars and trim."""
         cabin_mask = win_mask < 90
         lab = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2LAB).astype(np.float32)
-
         if np.any(cabin_mask):
             l_chan = lab[:, :, 0]
-            shadow_lift = np.clip((110.0 - l_chan) * 0.24, 0.0, 18.0)
-            l_lifted = np.clip(l_chan + shadow_lift, 0, 255).astype(np.uint8)
+            shadow_lift = np.clip((110.0 - l_chan) * 0.18, 0.0, 14.0)
+            lifted = np.clip(l_chan + shadow_lift, 0, 255).astype(np.uint8)
+            clahe = cv2.createCLAHE(clipLimit=1.35, tileGridSize=(8, 8))
+            enhanced = clahe.apply(lifted).astype(np.float32)
+            l_out = lifted.astype(np.float32) * 0.72 + enhanced * 0.28
 
-            clahe = cv2.createCLAHE(clipLimit=1.4, tileGridSize=(8, 8))
-            l_clahe = clahe.apply(l_lifted).astype(np.float32)
-            lab[:, :, 0] = l_lifted.astype(np.float32) * 0.65 + l_clahe * 0.35
+            blur_l = cv2.GaussianBlur(l_out, (0, 0), sigmaX=1.1, sigmaY=1.1)
+            l_sharp = np.clip(l_out + 0.42 * (l_out - blur_l), 0, 255)
+            lab[:, :, 0] = np.where(cabin_mask, l_sharp, l_out)
 
             b_chan = lab[:, :, 2]
             median_b = float(np.median(b_chan[cabin_mask]))
             if median_b < 127.5:
-                correction = np.clip((127.5 - median_b) * 0.55, 0.0, 8.0)
+                correction = np.clip((127.5 - median_b) * 0.35, 0.0, 5.0)
                 lab[:, :, 2] = np.clip(b_chan + correction, 0, 255)
-
         return cv2.cvtColor(lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
 
     def _compose_on_studio_canvas(self, interior_bgr: np.ndarray, studio_bg: np.ndarray) -> np.ndarray:
         h, w = interior_bgr.shape[:2]
+        canvas_bg = cv2.resize(studio_bg, (CANVAS_W, CANVAS_H), interpolation=cv2.INTER_LANCZOS4)
         scale = min(CANVAS_W / float(w), CANVAS_H / float(h))
-        nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
-        interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LANCZOS4
-        fg_resized = cv2.resize(interior_bgr, (nw, nh), interpolation=interp)
-
-        if nw >= CANVAS_W * 0.88:
-            canvas = studio_bg.copy()
-            sx = (CANVAS_W - nw) // 2
-            sy = (CANVAS_H - nh) // 2
-            canvas[sy : sy + nh, sx : sx + nw] = fg_resized
-            return canvas
-
-        ambient = cv2.resize(interior_bgr, (CANVAS_W, CANVAS_H), interpolation=cv2.INTER_LINEAR)
-        ambient = cv2.GaussianBlur(ambient, (0, 0), sigmaX=45, sigmaY=45).astype(np.float32)
-        white_veil = studio_bg.astype(np.float32)
-        canvas = (ambient * 0.16 + white_veil * 0.84).astype(np.uint8)
+        nw = max(1, int(round(w * scale)))
+        nh = max(1, int(round(h * scale)))
+        interpolation = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LANCZOS4
+        resized = cv2.resize(interior_bgr, (nw, nh), interpolation=interpolation)
 
         sx = (CANVAS_W - nw) // 2
         sy = (CANVAS_H - nh) // 2
-
-        shadow_mask = np.zeros((CANVAS_H, CANVAS_W), dtype=np.float32)
-        shadow_mask[sy : sy + nh, sx : sx + nw] = 1.0
-        shadow_blur = cv2.GaussianBlur(shadow_mask, (0, 0), sigmaX=18, sigmaY=18)
-        canvas = np.clip(canvas.astype(np.float32) * (1.0 - shadow_blur[..., None] * 0.10), 0, 255).astype(np.uint8)
-
-        canvas[sy : sy + nh, sx : sx + nw] = fg_resized
+        canvas = canvas_bg.copy()
+        canvas[sy:sy + nh, sx:sx + nw] = resized
         return canvas
 
-    def process_interior(self, bgr_img: np.ndarray, depth_map: np.ndarray, studio_bg: np.ndarray) -> np.ndarray:
+    def process_interior(
+        self,
+        bgr_img: np.ndarray,
+        depth_map: np.ndarray,
+        studio_bg: np.ndarray,
+    ) -> np.ndarray:
+        if bgr_img is None or bgr_img.size == 0:
+            raise ValueError("bgr_img is empty")
         h, w = bgr_img.shape[:2]
+        depth = self._safe_depth(depth_map, (h, w))
 
-        win_mask = self.extract_window_panes(bgr_img, depth_map)
+        win_mask = self.extract_window_panes(bgr_img, depth)
+        coverage = float(np.mean(win_mask > 100)) * 100.0
+        print(f"[Interior] Pixels scheduled for studio replacement: {coverage:.2f}%")
+
         cabin_lit = self._harmonize_cabin_lighting(bgr_img, win_mask).astype(np.float32)
-        glass_bg = self._synthesize_studio_window_backdrop(h, w, studio_bg)
-
+        glass_bg = self._synthesize_studio_window_backdrop(h, w, studio_bg).astype(np.float32)
         alpha = (win_mask.astype(np.float32) / 255.0)[..., None]
+
         composited = glass_bg * alpha + cabin_lit * (1.0 - alpha)
+        result = np.clip(composited, 0, 255).astype(np.uint8)
 
-        norm = np.clip(composited, 0, 255) / 255.0
-        curved = norm - 0.018 * np.sin(2.0 * np.pi * norm)
-        interior_final = np.clip(curved * 255.0, 0, 255).astype(np.uint8)
-
-        return self._compose_on_studio_canvas(interior_final, studio_bg)
+        cv2.imwrite("debug_interior_window_mask.png", win_mask)
+        cv2.imwrite("debug_interior_glass_background.png", glass_bg.astype(np.uint8))
+        return self._compose_on_studio_canvas(result, studio_bg)
