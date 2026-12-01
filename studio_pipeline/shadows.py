@@ -30,7 +30,8 @@ def composite_reflection_and_shadows(
 
     # 1. GLOSSY SHOWROOM FLOOR REFLECTION (mirrors tires, wheels & lower bumper)
     if glossy_floor:
-        refl_depth = int(car_h * 0.28)
+        refl_depth = int(car_h * 0.18)
+        max_reflection_alpha = 0.12
         refl_layer = np.zeros((CANVAS_H, CANVAS_W, 3), dtype=np.float32)
         refl_weight = np.zeros((CANVAS_H, CANVAS_W), dtype=np.float32)
 
@@ -46,16 +47,16 @@ def composite_reflection_and_shadows(
             src_strip = car_img[by_int - max_d : by_int, col][::-1].astype(np.float32)
             src_alpha = (car_alpha[by_int - max_d : by_int, col][::-1].astype(np.float32)) / 255.0
 
-            # Smooth exponential-style fade from 26% right under the tires down to 0%
-            falloff = (np.linspace(1.0, 0.0, max_d, dtype=np.float32) ** 2.3) * 0.26 * src_alpha
+            falloff = (
+                np.linspace(1.0, 0.0, max_d, dtype=np.float32) ** 3.0
+            ) * max_reflection_alpha * src_alpha
             dst_y1 = sy + by_int
             dst_y2 = dst_y1 + max_d
             refl_layer[dst_y1:dst_y2, gx] = src_strip
             refl_weight[dst_y1:dst_y2, gx] = falloff
 
-        # Light vertical gloss blur so wheel spokes & bumper lines remain recognizable
-        refl_layer = cv2.GaussianBlur(refl_layer, (0, 0), sigmaX=2.2, sigmaY=4.2)
-        refl_weight = cv2.GaussianBlur(refl_weight, (0, 0), sigmaX=2.2, sigmaY=4.2)[..., None]
+        refl_layer = cv2.GaussianBlur(refl_layer, (0, 0), sigmaX=2.2, sigmaY=3.0)
+        refl_weight = cv2.GaussianBlur(refl_weight, (0, 0), sigmaX=2.2, sigmaY=3.0)[..., None]
         bg = (bg.astype(np.float32) * (1.0 - refl_weight) + refl_layer * refl_weight).clip(0, 255).astype(np.uint8)
 
     # 2. TIGHT UNDER-CHASSIS FOOTPRINT & CRISP CONTACT SHADOWS

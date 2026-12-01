@@ -8,11 +8,17 @@ from .config import DEVICE, DTYPE, DEPTH_MODEL_ID
 
 class GeometryAligner:
     def __init__(self):
-        print(f"[Stage 3] Loading {DEPTH_MODEL_ID} on {DEVICE}...")
-        self.processor = AutoImageProcessor.from_pretrained(DEPTH_MODEL_ID)
-        self.model = AutoModelForDepthEstimation.from_pretrained(
-            DEPTH_MODEL_ID
-        ).to(DEVICE, dtype=DTYPE).eval()
+        self.processor = None
+        self.model = None
+        self.last_rotation_deg = 0.0
+
+    def _ensure_depth_model(self):
+        if self.model is None:
+            print(f"[Stage 3] Loading {DEPTH_MODEL_ID} on {DEVICE}...")
+            self.processor = AutoImageProcessor.from_pretrained(DEPTH_MODEL_ID)
+            self.model = AutoModelForDepthEstimation.from_pretrained(
+                DEPTH_MODEL_ID
+            ).to(DEVICE, dtype=DTYPE).eval()
 
     @torch.inference_mode()
     def estimate_depth(self, bgr_img: np.ndarray) -> np.ndarray:
@@ -96,6 +102,7 @@ class GeometryAligner:
            (aspect < 1.65, such as the Renault Megane), while keeping wide 3/4 & side
            shots (aspect >= 1.65, such as the Mercedes) in their natural level stance.
         """
+        self.last_rotation_deg = 0.0
         ys, xs = np.where(alpha > 128)
         if len(xs) < 100:
             return bgr_img, alpha, win_mask, depth_map, "unknown"
@@ -150,5 +157,6 @@ class GeometryAligner:
                     bgr_img, alpha, win_mask, depth_map = self._rotate_all(
                         bgr_img, alpha, win_mask, depth_map, correction_deg
                     )
+                    self.last_rotation_deg = correction_deg
 
         return bgr_img, alpha, win_mask, depth_map, view_type

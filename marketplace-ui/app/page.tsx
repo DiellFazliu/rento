@@ -6,87 +6,92 @@ export default async function Home() {
   const cars = await getCars();
 
   return (
-    <main className="min-h-screen bg-[#F7F8FA] text-gray-900 pb-24 sm:pb-12 font-sans">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5">
-        <header className="flex justify-between items-center mb-6">
-          <div className="flex items-center gap-2">
-            <span className="text-3xl font-black italic tracking-tighter text-[#D6FF00] select-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.12)]">
-              R
-            </span>
-            <span className="text-2xl font-black tracking-tight text-gray-900">
-              Rento
-            </span>
+    <main className="min-h-screen bg-white text-zinc-900 antialiased pb-24 md:pb-16">
+      {/* Main Content */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12">
+        <div className="mb-8 pb-6 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-950">
+              Veturat e disponueshme
+            </h1>
+            <p className="text-sm text-zinc-500 mt-1">
+              Zgjidh veturën dhe rezervo direkt pa komisione shtesë.
+            </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            <Link
-              href="/map"
-              className="hidden sm:inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white border border-gray-100 shadow-xs text-sm font-bold text-gray-900 hover:bg-[#D6FF00] transition"
-            >
-              <span>📍</span>
-              <span>Shiko në hartë</span>
-            </Link>
-            <button
-              type="button"
-              aria-label="Kërko"
-              className="w-11 h-11 rounded-full bg-white border border-gray-100 flex items-center justify-center shadow-xs cursor-pointer hover:bg-gray-50 transition"
-            >
-              🔍
-            </button>
-            <button
-              type="button"
-              aria-label="Njoftimet"
-              className="w-11 h-11 rounded-full bg-white border border-gray-100 flex items-center justify-center shadow-xs cursor-pointer hover:bg-gray-50 transition"
-            >
-              🔔
-            </button>
+          <div className="text-xs font-medium text-zinc-500">
+            {cars.length} {cars.length === 1 ? "veturë" : "vetura"} në katalog
           </div>
-        </header>
-
-        <div className="mb-6">
-          <p className="text-sm sm:text-base font-semibold text-gray-500 mb-0.5">
-            Mirë se vini! 👋
-          </p>
-          <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-gray-950">
-            Rento Kosovo
-          </h1>
         </div>
 
         <MarketplaceClient cars={cars} />
       </div>
 
-      {/* Bottom Navigation Bar (Mobile) */}
-      <nav className="fixed bottom-2 inset-x-3 bg-white/95 backdrop-blur-md border border-gray-100 rounded-full px-4 py-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.08)] flex justify-around items-center md:hidden z-40">
+      {/* Mobile Bottom Navigation */}
+      <nav className="fixed bottom-0 inset-x-0 bg-white border-t border-zinc-200 px-6 py-2 flex justify-around items-center md:hidden z-40">
         <Link
           href="/"
-          className="flex flex-col items-center gap-0.5 px-4 py-1.5 rounded-full bg-[#D6FF00] text-gray-950"
+          className="flex flex-col items-center gap-1 py-1 text-zinc-950"
         >
-          <span className="text-sm font-bold">⌂</span>
-          <span className="text-[11px] font-extrabold">Home</span>
+          <svg
+            className="w-5 h-5"
+            fill="none"
+            viewBox="0 0 24 24"
+            strokeWidth={2}
+            stroke="currentColor"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M2.25 12l8.954-8.955c.44-.439 1.152-.439 1.591 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75M8.25 21h8.25"
+            />
+          </svg>
+          <span className="text-[11px] font-medium">Katalogu</span>
         </Link>
 
         <Link
           href="/map"
-          className="flex flex-col items-center gap-0.5 text-gray-500 px-3 py-1"
+          className="flex flex-col items-center gap-1 py-1 text-zinc-400 hover:text-zinc-900 transition-colors"
         >
-          <span className="text-base">📍</span>
-          <span className="text-[11px] font-semibold">Map</span>
+          <svg
+            className="w-5 h-5"
+            fill="none"
+            viewBox="0 0 24 24"
+            strokeWidth={1.75}
+            stroke="currentColor"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M15 10.5a3 3 0 11-6 0 3 3 0 016 0z"
+            />
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1115 0z"
+            />
+          </svg>
+          <span className="text-[11px] font-medium">Harta</span>
         </Link>
 
         <Link
-          href="/"
-          className="flex flex-col items-center gap-0.5 text-gray-500 px-3 py-1"
+          href="/studio/upload"
+          className="flex flex-col items-center gap-1 py-1 text-zinc-400 hover:text-zinc-900 transition-colors"
         >
-          <span className="text-base">📅</span>
-          <span className="text-[11px] font-semibold">Rezervimet</span>
-        </Link>
-
-        <Link
-          href="/"
-          className="flex flex-col items-center gap-0.5 text-gray-500 px-3 py-1"
-        >
-          <span className="text-base">👤</span>
-          <span className="text-[11px] font-semibold">Profili</span>
+          <svg
+            className="w-5 h-5"
+            fill="none"
+            viewBox="0 0 24 24"
+            strokeWidth={1.75}
+            stroke="currentColor"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M12 4.5v15m7.5-7.5h-15"
+            />
+          </svg>
+          <span className="text-[11px] font-medium">Shto</span>
         </Link>
       </nav>
     </main>
