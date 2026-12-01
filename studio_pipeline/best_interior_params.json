@@ -1,0 +1,11 @@
+{
+  "left_px_shift": 2,
+  "right_px_shift": 6,
+  "cowl_min_ratio": 0.482,
+  "cowl_max_ratio": 0.555,
+  "cowl_default_ratio": 0.475,
+  "cowl_luma_max": 65,
+  "pillar_half_w_ratio": 0.01,
+  "pillar_slant_ratio": 0.05077358119168125,
+  "mirror_chroma_thresh": 18.796258454464947
+}
