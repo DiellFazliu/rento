@@ -50,11 +50,11 @@ export default function CarCard({
   return (
     <Link
       href={detailHref}
-      className="bg-white text-gray-900 rounded-[28px] p-2.5 border border-gray-100 shadow-[0_8px_30px_rgba(0,0,0,0.04)] hover:shadow-[0_14px_36px_rgba(0,0,0,0.08)] transition-all duration-300 group cursor-pointer flex flex-col"
+      className="group bg-white rounded-2xl border border-zinc-200/80 overflow-hidden hover:border-zinc-300 hover:shadow-[0_6px_24px_rgba(0,0,0,0.04)] transition-all duration-200 flex flex-col"
     >
-      {/* Slider Container */}
+      {/* Image Slider */}
       <div
-        className="relative w-full aspect-[16/10] rounded-[22px] bg-[#F5F6F8] overflow-hidden select-none"
+        className="relative w-full aspect-[16/10] bg-zinc-100 overflow-hidden select-none"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
@@ -72,7 +72,7 @@ export default function CarCard({
                 alt={`${car.name} - view ${idx + 1}`}
                 fill
                 unoptimized
-                className="object-cover object-[50%_54%] scale-[1.24] group-hover:scale-[1.30] transition-transform duration-500"
+                className="object-cover object-[50%_54%] scale-[1.18] group-hover:scale-[1.22] transition-transform duration-500"
                 sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
                 priority={priority && idx === 0}
               />
@@ -80,18 +80,18 @@ export default function CarCard({
           ))}
         </div>
 
-        {/* Logoja e agjencisë */}
+        {/* Agency Logo */}
         {car.agencyLogo && (
-          <div className="absolute top-3 left-3 h-9 px-2.5 rounded-xl bg-white/95 backdrop-blur-md shadow-sm border border-black/5 flex items-center justify-center z-20">
+          <div className="absolute top-3 left-3 h-7 px-2 rounded-md bg-white/95 backdrop-blur-xs border border-zinc-200/70 flex items-center justify-center z-20">
             <img
               src={car.agencyLogo}
               alt={`${car.name} agency logo`}
-              className="h-5 w-auto max-w-[82px] object-contain"
+              className="h-4 w-auto max-w-[72px] object-contain"
             />
           </div>
         )}
 
-        {/* Butoni i zemrës */}
+        {/* Save Button */}
         <button
           type="button"
           onClick={(e) => {
@@ -100,16 +100,16 @@ export default function CarCard({
             setLiked((prev) => !prev);
           }}
           aria-label="Ruaj veturën"
-          className="absolute top-3 right-3 w-10 h-10 bg-black/35 backdrop-blur-md rounded-full flex items-center justify-center hover:bg-black/55 transition z-20"
+          className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/90 backdrop-blur-xs border border-zinc-200/60 flex items-center justify-center hover:bg-white transition z-20 cursor-pointer"
         >
           <svg
             viewBox="0 0 24 24"
-            className={`w-5 h-5 transition-colors ${
+            className={`w-4 h-4 transition-colors ${
               liked
-                ? "fill-[#D6FF00] stroke-[#D6FF00]"
-                : "fill-none stroke-white"
+                ? "fill-zinc-950 stroke-zinc-950"
+                : "fill-none stroke-zinc-700"
             }`}
-            strokeWidth={2}
+            strokeWidth={1.8}
           >
             <path
               strokeLinecap="round"
@@ -119,37 +119,58 @@ export default function CarCard({
           </svg>
         </button>
 
-        {/* Pill "📷 1/N" */}
+        {/* Image Counter */}
         {total > 1 && (
-          <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-xl bg-black/50 backdrop-blur-md text-xs font-medium text-white flex items-center gap-1.5 z-20">
-            <span>📷</span>
-            <span>
-              {currentIndex + 1}/{total}
-            </span>
+          <div className="absolute bottom-2.5 left-3 px-2 py-0.5 rounded-md bg-zinc-950/65 backdrop-blur-xs text-[11px] font-medium text-white z-20">
+            {currentIndex + 1} / {total}
           </div>
         )}
 
-        {/* Shigjetat & Dots */}
+        {/* Navigation Arrows & Dots */}
         {total > 1 && (
           <>
             <button
               type="button"
               onClick={prevSlide}
               aria-label="Fotoja e mëparshme"
-              className="absolute left-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 text-gray-900 shadow-md flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-white transition z-20 font-bold"
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-white/95 text-zinc-900 border border-zinc-200/70 flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-white transition z-20 cursor-pointer"
             >
-              ‹
+              <svg
+                className="w-3.5 h-3.5"
+                fill="none"
+                viewBox="0 0 24 24"
+                strokeWidth={2.2}
+                stroke="currentColor"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M15.75 19.5L8.25 12l7.5-7.5"
+                />
+              </svg>
             </button>
             <button
               type="button"
               onClick={nextSlide}
               aria-label="Fotoja tjetër"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 text-gray-900 shadow-md flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-white transition z-20 font-bold"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-white/95 text-zinc-900 border border-zinc-200/70 flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-white transition z-20 cursor-pointer"
             >
-              ›
+              <svg
+                className="w-3.5 h-3.5"
+                fill="none"
+                viewBox="0 0 24 24"
+                strokeWidth={2.2}
+                stroke="currentColor"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M8.25 4.5l7.5 7.5-7.5 7.5"
+                />
+              </svg>
             </button>
 
-            <div className="absolute bottom-3 right-3 flex items-center gap-1 px-2 py-1 rounded-full bg-black/35 backdrop-blur-sm z-20">
+            <div className="absolute bottom-2.5 right-3 flex items-center gap-1 px-1.5 py-1 rounded-full bg-zinc-950/45 backdrop-blur-xs z-20">
               {car.images.map((_, idx) => (
                 <button
                   key={idx}
@@ -160,10 +181,10 @@ export default function CarCard({
                     e.stopPropagation();
                     setCurrentIndex(idx);
                   }}
-                  className={`h-1.5 rounded-full transition-all ${
+                  className={`h-1 rounded-full transition-all cursor-pointer ${
                     idx === currentIndex
-                      ? "w-4 bg-[#D6FF00]"
-                      : "w-1.5 bg-white/75 hover:bg-white"
+                      ? "w-3.5 bg-white"
+                      : "w-1 bg-white/60 hover:bg-white"
                   }`}
                 />
               ))}
@@ -172,35 +193,67 @@ export default function CarCard({
         )}
       </div>
 
-      {/* Detajet */}
-      <div className="px-2.5 pt-3.5 pb-2 flex flex-col flex-1">
-        <div className="flex justify-between items-center gap-2 mb-2">
-          <h3 className="text-[19px] font-extrabold text-gray-900 tracking-tight truncate">
+      {/* Card Body */}
+      <div className="p-4 flex flex-col flex-1">
+        <div className="flex items-start justify-between gap-2 mb-1">
+          <h3 className="text-base font-semibold text-zinc-950 tracking-tight truncate">
             {car.name}
           </h3>
-          <div className="flex items-center gap-1 text-sm font-bold text-gray-900 shrink-0">
-            <span className="text-[#D4F500] text-base leading-none">★</span>
+          <div className="flex items-center gap-1 text-xs font-medium text-zinc-700 shrink-0 pt-0.5">
+            <svg
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              className="w-3.5 h-3.5 text-zinc-900"
+            >
+              <path
+                fillRule="evenodd"
+                d="M10.868 2.884c-.321-.772-1.415-.772-1.736 0l-1.83 4.401-4.753.381c-.833.067-1.171 1.107-.536 1.651l3.62 3.102-1.106 4.637c-.194.813.691 1.456 1.405 1.02L10 15.591l4.069 2.485c.713.436 1.598-.207 1.404-1.02l-1.106-4.637 3.62-3.102c.635-.544.297-1.584-.536-1.65l-4.752-.382-1.831-4.401z"
+                clipRule="evenodd"
+              />
+            </svg>
             <span>{car.rating.toFixed(2)}</span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[13px] text-gray-500 font-medium mb-4">
-          <span className="truncate max-w-[165px]">📍 {car.location}</span>
-          <span>⚙️ {car.transmission}</span>
-          <span>⚡ {car.horsepower}</span>
+        <p className="text-xs text-zinc-500 truncate mb-3">{car.location}</p>
+
+        {/* Clean Spec Row */}
+        <div className="flex items-center gap-2 text-xs text-zinc-600 pb-4 mb-3 border-b border-zinc-100">
+          <span>{car.transmission}</span>
+          <span className="text-zinc-300">•</span>
+          <span>{car.horsepower}</span>
+          {car.fuel && (
+            <>
+              <span className="text-zinc-300">•</span>
+              <span>{car.fuel}</span>
+            </>
+          )}
         </div>
 
-        <div className="flex justify-between items-center pt-2 mt-auto">
+        {/* Footer */}
+        <div className="flex items-center justify-between mt-auto">
           <div className="flex items-baseline gap-1">
-            <span className="text-[26px] font-black text-[#C4EC00] tracking-tight">
+            <span className="text-lg font-bold text-zinc-950 tracking-tight">
               €{car.price}
             </span>
-            <span className="text-sm text-gray-400 font-medium">/ ditë</span>
+            <span className="text-xs text-zinc-500">/ ditë</span>
           </div>
 
-          <span className="bg-[#F4F5F7] group-hover:bg-[#D6FF00] text-gray-900 px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-colors inline-flex items-center gap-1.5">
-            <span>Shiko veturën</span>
-            <span>→</span>
+          <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-100 group-hover:bg-zinc-950 text-zinc-900 group-hover:text-white text-xs font-medium transition-colors">
+            <span>Detajet</span>
+            <svg
+              className="w-3.5 h-3.5"
+              fill="none"
+              viewBox="0 0 24 24"
+              strokeWidth={2}
+              stroke="currentColor"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3"
+              />
+            </svg>
           </span>
         </div>
       </div>
